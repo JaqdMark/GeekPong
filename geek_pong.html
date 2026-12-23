@@ -213,6 +213,42 @@
             display: inline-block;
             mix-blend-mode: multiply;
         }
+
+        .bank-controls {
+            margin-top: 22px;
+            padding-top: 18px;
+            border-top: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .bank-buttons {
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .bank-buttons button {
+            font-size: 14px;
+            padding: 8px 14px;
+        }
+
+        .bank-status {
+            font-size: 13px;
+            color: #4b5563;
+            text-align: center;
+        }
+
+        .version-footer {
+            font-size: 12px;
+            color: #6b7280;
+            text-align: center;
+            margin-top: 4px;
+            margin-bottom: 10px;
+        }
     </style>
 </head>
 <body>
@@ -263,13 +299,24 @@
             <button id="nextQuestionBtn" onclick="nextQuestion()">➡️ Siguiente Pregunta</button>
             <button class="btn-random" id="randomAnyBtn" onclick="randomQuestionAnyCategory()">🔀 Pregunta Aleatoria</button>
         </div>
+
+        <div class="bank-controls">
+            <div class="bank-buttons">
+                <button onclick="downloadCSV()" style="background-color: #0d9488;">⬇️ Descargar CSV (Excel)</button>
+            </div>
+            <div class="bank-status" id="bankStatus">
+                Cargando preguntas.csv...
+            </div>
+        </div>
     </div>
+
+    <div class="version-footer">Ver. 1.0</div>
 
     <script>
         // ==========================================
-        // 1. BASE DE DATOS DE PREGUNTAS (EDITABLE)
+        // 1. BASE DE DATOS DE PREGUNTAS (POR DEFECTO)
         // ==========================================
-        const database = {
+        const defaultDatabase = {
             "Artes": [
                 { q: "Nombra 3 idiomas de Star Trek (Bonus: ¿Cuántos idiomas hay en Star Trek?)", a: "Estandar de la Federación - Ingles, Tamariano, Romulano, Vulcano, Ferengi, Klingon (27)" },
                 { q: "¿Cuántas teclas tiene un piano? (Bonus: ¿Cuántas son de cada color?)", a: "88 (52 blancas y 36 negras)" },
@@ -336,6 +383,8 @@
         // ==========================================
         // 2. ESTADO DEL JUEGO
         // ==========================================
+        let database = JSON.parse(JSON.stringify(defaultDatabase));
+        let currentBankName = "Por defecto (integrado)";
         let availableQuestions = {};
         let currentQuestion = null;
         let teams = [
@@ -344,26 +393,207 @@
         ];
 
         // ==========================================
-        // 3. INICIALIZACIÓN
+        // 3. INICIALIZACIÓN Y CARGA DE preguntas.csv
         // ==========================================
-        window.onload = () => {
-            initCategories();
+        window.onload = async () => {
             renderTeams();
+            await loadInitialBank();
+            initCategories();
         };
+
+        async function loadInitialBank() {
+            try {
+                const res = await fetch("./preguntas.csv", { cache: "no-store" });
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const text = await res.text();
+                const parsed = parseCSVToDatabase(text);
+                if (isValidDatabase(parsed)) {
+                    database = parsed;
+                    currentBankName = "preguntas.csv";
+                    updateBankStatus();
+                    return;
+                }
+            } catch (e) {
+                console.warn("No se pudo cargar preguntas.csv junto al HTML:", e);
+                currentBankName = "Por defecto (no se pudo leer preguntas.csv; si usas file://, ábrelo con un servidor local)";
+            }
+
+            updateBankStatus();
+        }
 
         function initCategories() {
             const select = document.getElementById("categorySelect");
             select.innerHTML = "";
-            
+            availableQuestions = {};
+
             for (const category in database) {
                 availableQuestions[category] = [...database[category]];
-                
+
                 const option = document.createElement("option");
                 option.value = category;
                 option.textContent = category;
                 select.appendChild(option);
             }
-            updateStatus();
+            changeCategory();
+            updateBankStatus();
+        }
+
+        function isValidDatabase(db) {
+            if (!db || typeof db !== "object" || Array.isArray(db)) return false;
+            const keys = Object.keys(db);
+            if (keys.length === 0) return false;
+            return keys.some(k => Array.isArray(db[k]) && db[k].length > 0);
+        }
+
+        function updateBankStatus() {
+            const totalCategories = Object.keys(database).length;
+            const totalQuestions = Object.values(database).reduce((sum, list) => sum + list.length, 0);
+            const el = document.getElementById("bankStatus");
+            if (el) {
+                el.textContent = `Banco activo: ${currentBankName} (${totalQuestions} preguntas en ${totalCategories} categorías)`;
+            }
+        }
+
+        function normalizeHeader(str) {
+            return String(str || "")
+                .trim()
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "");
+        }
+
+        function detectDelimiter(text) {
+            const firstLine = text.split("\n")[0] || "";
+            let commas = 0;
+            let semis = 0;
+            let inQuotes = false;
+            for (let i = 0; i < firstLine.length; i++) {
+                const ch = firstLine[i];
+                if (ch === '"') {
+                    inQuotes = !inQuotes;
+                } else if (!inQuotes) {
+                    if (ch === ",") commas++;
+                    else if (ch === ";") semis++;
+                }
+            }
+            return semis > commas ? ";" : ",";
+        }
+
+        function parseCSVRows(text, delimiter) {
+            const rows = [];
+            let row = [];
+            let field = "";
+            let inQuotes = false;
+
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                const next = text[i + 1];
+
+                if (inQuotes) {
+                    if (ch === '"' && next === '"') {
+                        field += '"';
+                        i++;
+                    } else if (ch === '"') {
+                        inQuotes = false;
+                    } else {
+                        field += ch;
+                    }
+                } else {
+                    if (ch === '"') {
+                        inQuotes = true;
+                    } else if (ch === delimiter) {
+                        row.push(field);
+                        field = "";
+                    } else if (ch === "\n") {
+                        row.push(field);
+                        rows.push(row);
+                        row = [];
+                        field = "";
+                    } else {
+                        field += ch;
+                    }
+                }
+            }
+
+            if (field.length > 0 || row.length > 0) {
+                row.push(field);
+                rows.push(row);
+            }
+            return rows;
+        }
+
+        function parseCSVToDatabase(rawText) {
+            const cleanText = rawText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            const delimiter = detectDelimiter(cleanText);
+            const rows = parseCSVRows(cleanText, delimiter).filter(r => r.some(cell => cell.trim() !== ""));
+            if (rows.length === 0) {
+                throw new Error("El archivo CSV está vacío.");
+            }
+
+            let catIdx = 0, qIdx = 1, aIdx = 2;
+            let startRow = 0;
+
+            const headers = rows[0].map(normalizeHeader);
+            const foundCat = headers.findIndex(h => ["categoria", "category", "cat"].includes(h));
+            const foundQ = headers.findIndex(h => ["pregunta", "question", "q"].includes(h));
+            const foundA = headers.findIndex(h => ["respuesta", "answer", "a"].includes(h));
+
+            if (foundCat !== -1 && foundQ !== -1) {
+                catIdx = foundCat;
+                qIdx = foundQ;
+                aIdx = foundA !== -1 ? foundA : 2;
+                startRow = 1;
+            }
+
+            const newDb = {};
+            for (let i = startRow; i < rows.length; i++) {
+                const r = rows[i];
+                const category = (r[catIdx] || "").trim();
+                const q = (r[qIdx] || "").trim();
+                const a = (r[aIdx] || "").trim();
+                if (!category || !q) continue;
+
+                if (!newDb[category]) newDb[category] = [];
+                newDb[category].push({ q, a });
+            }
+
+            if (!isValidDatabase(newDb)) {
+                throw new Error("No se encontraron preguntas válidas. Asegúrate de tener columnas: Categoria, Pregunta, Respuesta.");
+            }
+            return newDb;
+        }
+
+        function escapeCSVField(value) {
+            const str = String(value ?? "");
+            if (/[",\n\r;]/.test(str)) {
+                return '"' + str.replace(/"/g, '""') + '"';
+            }
+            return str;
+        }
+
+        function downloadCSV() {
+            const lines = ["Categoria,Pregunta,Respuesta"];
+            for (const category in database) {
+                database[category].forEach(item => {
+                    lines.push([
+                        escapeCSVField(category),
+                        escapeCSVField(item.q),
+                        escapeCSVField(item.a)
+                    ].join(","));
+                });
+            }
+            const csvContent = "\uFEFF" + lines.join("\r\n");
+            const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = "preguntas.csv";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
         }
 
         // ==========================================
